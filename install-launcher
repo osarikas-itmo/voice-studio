@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+studio_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+applications_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+launcher="$applications_dir/voice-studio.desktop"
+mkdir -p -- "$applications_dir"
+# Desktop Entry fields and the quoted Exec argument use distinct escaping.
+desktop_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
+exec_escape() { printf '%s' "$1" | sed 's/[\\"$`]/\\&/g; s/%/%%/g; s/\\/\\\\/g'; }
+{
+    printf '[Desktop Entry]\nType=Application\nName=Voice Studio\n'
+    printf 'GenericName=Local voice studio\nGenericName[ru]=Локальная студия озвучки\n'
+    printf 'Exec="%s"\nIcon=%s\n' "$(exec_escape "$studio_dir/run")" "$(desktop_escape "$studio_dir/web/studio.svg")"
+    printf 'Terminal=false\nCategories=AudioVideo;Audio;\nStartupNotify=true\n'
+} > "$launcher"
+printf '%s\n' "$launcher"

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Voice Studio</title>
+  <link rel="icon" href="/studio.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#tts"><img src="/studio.svg" width="32" height="32" alt=""><span>Voice Studio<small>Локальная студия</small></span></a>
+      <nav id="nav" aria-label="Рабочие разделы"></nav>
+      <div class="sidebar-foot">
+        <button class="nav-button" data-action="shortcuts" type="button" id="shortcuts"></button>
+        <div class="system"><span class="status-dot" id="connection-dot"></span><span id="connection-label">Подключение</span><code>CPU</code></div>
+      </div>
+    </aside>
+    <div class="desktop">
+      <header class="topbar"><div id="breadcrumb"></div><button id="job-button" data-action="queue" title="Открыть очередь" type="button"></button></header>
+      <main id="workspace" aria-label="Рабочая область"><div class="boot">Загрузка студии…</div></main>
+      <section id="dock" aria-label="Аудиоплеер и очередь"></section>
+      <footer class="statusbar"><span id="worker-info">Модель не загружена</span><span id="status-note">Локальная обработка</span></footer>
+    </div>
+  </div>
+  <dialog id="dialog"></dialog>
+  <div id="toasts" aria-live="polite"></div>
+  <audio id="audio" preload="metadata"></audio>
+</body>
+</html>

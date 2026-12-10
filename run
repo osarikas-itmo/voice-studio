@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+studio_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$studio_dir"
+if [[ ! -x target/release/voice-studio ]] ||
+   [[ -n "$(find Cargo.toml build.rs src -newer target/release/voice-studio -print -quit)" ]]; then
+    cargo build --release --offline
+fi
+exec "$studio_dir/target/release/voice-studio" "$@"

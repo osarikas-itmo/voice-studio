@@ -1,0 +1,35 @@
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS voices (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, notes TEXT NOT NULL, created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS refs (
+    id TEXT PRIMARY KEY, voice_id TEXT NOT NULL REFERENCES voices ON DELETE CASCADE,
+    name TEXT NOT NULL, transcript TEXT NOT NULL, info TEXT NOT NULL,
+    start REAL NOT NULL, end REAL NOT NULL, sha TEXT NOT NULL, created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL,
+    stage TEXT, completed INTEGER NOT NULL, total INTEGER NOT NULL, request TEXT NOT NULL,
+    created REAL NOT NULL, started REAL, ended REAL, error TEXT, mix TEXT
+);
+CREATE TABLE IF NOT EXISTS results (
+    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs,
+    idx INTEGER NOT NULL, config TEXT NOT NULL, info TEXT NOT NULL, created REAL NOT NULL,
+    favorite INTEGER NOT NULL DEFAULT 0, rating INTEGER, UNIQUE(job_id, idx)
+);
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY, title TEXT NOT NULL, lines TEXT NOT NULL, updated REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS presets (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, config TEXT NOT NULL, created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, created);
+CREATE INDEX IF NOT EXISTS results_recent ON results(created DESC);
+
+CREATE TABLE IF NOT EXISTS rvc_models (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL, weights TEXT NOT NULL,
+    index_path TEXT, meta TEXT NOT NULL, created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conversion_inputs (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, info TEXT NOT NULL, created REAL NOT NULL
+);
