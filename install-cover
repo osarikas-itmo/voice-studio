@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+studio_models="${VOICE_STUDIO_MODELS:-$HOME/local-tts}"
+studio_python="${VOICE_STUDIO_PYTHON:-$studio_models/.qwen/bin/python}"
+umask 077
+TORCH_FORCE_WEIGHTS_ONLY_LOAD=1 exec "$studio_python" -m studio.cover install "$studio_models/cover-models/hdemucs_high_trained.pt"

@@ -33,8 +33,11 @@ def fixture(source, target, page):
     by_job = {}
     files = {}
     waveforms = {}
+    cover = next((result for result in results if result["kind"] == "cover" and result["config"]["mode"] == "song"), None)
     for result in results:
         by_job.setdefault(result["job_id"], []).append(result)
+        if page == "cover" and result != cover:
+            continue
         wav = source / "audio" / (result["id"] + ".wav")
         files[f'/api/results/{result["id"]}/audio/wav'] = base64.b64encode(wav.read_bytes()).decode()
         with wave.open(str(wav), "rb") as track:
@@ -82,6 +85,7 @@ history.replaceState(null,'','#'+(fixturePage==='rvc-lab'?'lab':fixturePage));
     interaction = """
 dock();
 S.models=responses.models;S.voices=responses.voices;S.projects=responses.projects;S.jobs=responses.jobs;S.results=responses.results;
+S.results.forEach((result)=>resultsById.set(result.id,result));
 S.rvc.registry=responses['rvc/models'];S.rvc.inputs=responses['rvc/inputs'];
 if(S.rvc.inputs[0]) S.rvc.v2v.source={kind:'upload',id:S.rvc.inputs[0].id};
 S.online=true;prepare(S.tts);prepare(S.lab);
@@ -117,6 +121,24 @@ if(fixturePage==='v2v' && responses.results.some((r)=>r.kind==='rvc')){
   if (!document.querySelector('#dialog a[href*="/original/"]')) throw Error('Original download missing');
   $('#dialog').close();
 }
+if(fixturePage==='cover') {
+  const result=responses.results.find((item)=>item.kind==='cover'&&item.config.mode==='song');
+  if (!result) throw Error('A real song cover is required');
+  S.cover.model={available:true};
+  $('[data-action=cover-mode][data-id=stems]').click();
+  if (document.querySelectorAll('[data-cover-upload]').length!==2) throw Error('Both stem inputs must be available');
+  $('[data-action=cover-reuse]').click();
+  S.cover.result=result.id;
+  S.cover.mode='song';
+  S.cover.song=result.config.source.id;
+  render();
+  if ($('[data-action=cover-run]').disabled) throw Error('Song with a model should be ready');
+  if (document.querySelectorAll('.cover-tracks tbody tr').length!==5) throw Error('Expected all five cover tracks');
+  if (!document.querySelector('a[href$="/instrumental/mp3?download=1"]')) throw Error('Instrumental export missing');
+  const asset={...resultAsset(result),title:'Готовый кавер · '+result.config.text};
+  const data='data:audio/wav;base64,'+audioFiles[asset.url];
+  player.asset={...asset,url:data};player.peaks=waveforms[result.id];player.audio.src=data;player.mount();
+}
 if ((fixturePage==='lab'||fixturePage==='rvc-lab') && S.labResults.length) {
   $('[data-action=assign-A]')?.click();
   [...document.querySelectorAll('[data-action=assign-B]')][1]?.click();
@@ -148,6 +170,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("data", type=Path)
     parser.add_argument("target", type=Path)
-    parser.add_argument("page", choices=["tts", "voices", "lab", "scripts", "history", "models", "v2v", "rvc-lab"])
+    parser.add_argument("page", choices=["tts", "voices", "lab", "scripts", "history", "models", "v2v", "rvc-lab", "cover"])
     arguments = parser.parse_args()
     fixture(arguments.data, arguments.target, arguments.page)

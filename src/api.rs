@@ -633,6 +633,19 @@ fn enqueue(req: &Request, app: &App, db: &Db, input: &J, kind: &str) -> Outcome<
         }
     }
     payload.set("items", items);
+    enqueue_payload(req, app, db, (kind, &title), count, &payload, eta)
+}
+
+fn enqueue_payload(
+    req: &Request,
+    app: &App,
+    db: &Db,
+    description: (&str, &str),
+    count: usize,
+    payload: &J,
+    eta: Option<f64>,
+) -> Outcome<c_int> {
+    let (kind, title) = description;
     let job = id();
     {
         let _guard = app.state.lock().unwrap();
@@ -641,6 +654,108 @@ fn enqueue(req: &Request, app: &App, db: &Db, input: &J, kind: &str) -> Outcome<
         app.wake.notify_all();
     }
     Ok(req.json_response(202,obj!("id":job,"status":"queued","total":count,"eta":eta.map(J::from).unwrap_or_else(J::null))))
+}
+
+fn enqueue_cover(req: &Request, app: &App, db: &Db) -> Outcome<c_int> {
+    let input = req.json()?;
+    let mode = input.str("mode");
+    let file = |key| {
+        conversion::source(
+            app,
+            db,
+            &obj!("kind":"upload","id":string(&input,key,32,true)?),
+        )
+    };
+    let (source, instrumental) = match mode.as_str() {
+        "song" => {
+            let source = file("song_id")?;
+            if !crate::cover_weights().is_file()
+                && !queue::cover_cache(app, &source.str("id")).is_dir()
+            {
+                return Err(invalid(
+                    "Для разделения установите Hybrid Demucs через ./install-cover.",
+                ));
+            }
+            (source, J::null())
+        }
+        "stems" => {
+            let vocals = file("vocals_id")?;
+            let instrumental = file("instrumental_id")?;
+            if vocals.str("id") == instrumental.str("id") {
+                return Err(invalid("Выберите разные файлы для вокала и инструментала."));
+            }
+            (vocals, instrumental)
+        }
+        _ => return Err(invalid("Укажите режим song или stems.")),
+    };
+    let rvc = conversion::settings(db, &conversion::runtime(app), &input.get("rvc"))?;
+    if rvc.is_null() {
+        return Err(invalid("Выберите модель RVC для вокала."));
+    }
+    let title: String = source.str("title").chars().take(120).collect();
+    let mix = input.get("mix");
+    if !mix.is_null() && !mix.is_object() {
+        return Err(invalid("Настройки сведения должны быть объектом."));
+    }
+    let payload = obj!("model":"cover","text":title.as_str(),"mode":mode,"source":source,
+    "instrumental":instrumental,"rvc":rvc,"mix":obj!(
+        "vocal_db":number(&mix,"vocal_db",0.,-30.,12.)?,
+        "instrumental_db":number(&mix,"instrumental_db",0.,-30.,12.)?,
+    ));
+    enqueue_payload(req, app, db, ("cover", &title), 3, &payload, None)
+}
+
+fn enqueue_voice_design(req: &Request, app: &App, db: &Db) -> Outcome<c_int> {
+    let input = req.json()?;
+    let text = string(&input, "text", 3600, true)?;
+    let description = string(&input, "description", 4000, true)?;
+    let language = string(&input, "language", 32, true)?;
+    let model = app
+        .models()?
+        .into_iter()
+        .find(|m| m.str("id") == "qwen-voice-design")
+        .ok_or_else(|| invalid("VoiceDesign отсутствует в каталоге."))?;
+    if !model.get("available").flag() {
+        return Err(invalid(
+            "Скачайте веса Qwen VoiceDesign в локальный HF-кэш.",
+        ));
+    }
+    let specs = model.get("parameters");
+    let supplied = input.get("params");
+    let mut params = J::object();
+    for key in specs.keys() {
+        let spec = specs.get(&key);
+        let value = if supplied.has(&key) {
+            supplied.get(&key)
+        } else {
+            spec.get("default")
+        };
+        if key == "seed" && value.is_null() {
+            params.set(&key, J::null());
+            continue;
+        }
+        params.set(&key, value);
+    }
+    let takes = integer(&input, "takes", 1, 1, 12)? as usize;
+    let mut items = Vec::new();
+    for take in 0..takes {
+        let item = obj!("model":"qwen-voice-design","text":text.as_str(),"description":description.as_str(),"language":language.as_str(),"params":params.clone(),"take":take+1);
+        if !params.get("seed").is_null() {
+            item.get("params")
+                .set("seed", params.get("seed").int() + take as i64);
+        }
+        items.push(item);
+    }
+    let payload = obj!("items":items);
+    enqueue_payload(
+        req,
+        app,
+        db,
+        ("voice_design", &text.chars().take(90).collect::<String>()),
+        takes,
+        &payload,
+        None,
+    )
 }
 
 fn reference_upload(req: &Request, app: &App, db: &Db, voice: &str) -> Outcome<c_int> {
@@ -960,6 +1075,12 @@ fn route(req: &Request, app: &App, path: &str) -> Outcome<c_int> {
         }
         ("POST",["estimate"]) => estimate(&db,&config(&db,&app.models()?,&req.json()?)?)?,
         ("GET",["rvc","models"]) => conversion::models(app,&db)?,
+        ("GET",["cover","status"]) => {
+            let weights=crate::cover_weights();
+            obj!("available":weights.is_file(),"model":"Hybrid Demucs", "size_bytes":fs::metadata(weights).map(|file|file.len() as i64).ok().map(J::from).unwrap_or_else(J::null))
+        }
+        ("POST",["cover"]) => return enqueue_cover(req,app,&db),
+        ("POST",["voice-design"]) => return enqueue_voice_design(req,app,&db),
         ("POST",["rvc","models","import"]) => {
             let model=conversion::model_upload(req,app,&db)?;
             return Ok(req.json_response(201,model));
@@ -1024,6 +1145,31 @@ fn route(req: &Request, app: &App, path: &str) -> Outcome<c_int> {
         ("GET",["results",result,"audio",format]) if valid_result(result) => {
             row(&db,"SELECT id FROM results WHERE id=?",&[(*result).into()])?;
             return result_media(req,app,result,format)
+        }
+        ("POST",["results",result,"voice-profile"]) if valid_result(result) => {
+            let input=req.json()?;
+            let name=string(&input,"name",100,true)?;
+            let transcript=string(&input,"transcript",16000,true)?;
+            let item=result_row(row(&db,"SELECT * FROM results WHERE id=?",&[(*result).into()])?)?;
+            if item.get("config").str("model")!="qwen-voice-design" { return Err(invalid("Профиль можно создать только из VoiceDesign.")); }
+            let voice=id(); let reference=id();
+            db.execute("INSERT INTO voices VALUES(?,?,?,?)",&[voice.as_str().into(),name.into(),"VoiceDesign".into(),now().into()])?;
+            let source=app.data.join("audio").join(format!("{result}.wav"));
+            let target=app.data.join("references").join(&reference);
+            fs::copy(&source,&target)?;
+            let info=app.audio("inspect",&[&target],&[],None).map_err(invalid)?;
+            db.execute("INSERT INTO refs VALUES(?,?,?,?,?,?,?,?)",&[reference.as_str().into(),voice.as_str().into(),"VoiceDesign reference.wav".into(),transcript.into(),info.encoded().into(),0.into(),info.get("duration").num().into(),reference.as_str().into(),now().into()])?;
+            return Ok(req.json_response(201,row(&db,"SELECT * FROM voices WHERE id=?",&[voice.into()])?));
+        }
+        ("GET",["results",result,"cover",track,format]) if valid_result(result)
+            && matches!(*track,"vocals"|"instrumental"|"converted"|"song"|"mix") => {
+            row(&db,"SELECT r.id FROM results r JOIN jobs j ON j.id=r.job_id WHERE r.id=? AND j.kind='cover'",&[(*result).into()])?;
+            let stem=match *track {
+                "song"=>format!("{result}-source"),
+                "mix"=>result.to_string(),
+                _=>format!("{result}-cover-{track}"),
+            };
+            return result_media(req,app,&stem,format)
         }
         ("GET",["projects"]) => J::from(db.query("SELECT * FROM projects ORDER BY updated DESC",&[])?
                                        .into_iter().map(|r| decode(r,&["lines","settings"])).collect::<Result<Vec<_>,_>>()?),
@@ -1188,6 +1334,7 @@ struct TestTransport {
 
 #[cfg(test)]
 mod tests {
+    include!("cover_integration.rs");
     include!("rvc_integration.rs");
 
     use super::*;

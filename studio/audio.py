@@ -121,6 +121,19 @@ def main():
         options = json.load(sys.stdin)
         parts = [(line, Path(source), result_id) for line, source, result_id in options["parts"]]
         result = assemble(parts, Path(args[0]), options["normalize"], options["fps"])
+    elif action == "cover-prepare":
+        from .cover import prepare
+
+        result = prepare(Path(args[0]), Path(args[1]), stereo=args[2] == "stereo")
+    elif action == "cover-separate":
+        from .cover import separate
+
+        result = separate(*(Path(value) for value in args[:4]), int(args[4]))
+    elif action == "cover-mix":
+        from .cover import mix
+
+        mix(*(Path(value) for value in args[:3]), float(args[3]), float(args[4]), args[5] == "fixed")
+        result = inspect(Path(args[2]))
     else:
         raise ValueError("Неизвестная операция FFmpeg.")
     print(json.dumps(result, ensure_ascii=False))

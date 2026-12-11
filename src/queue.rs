@@ -116,6 +116,7 @@ fn ready(
     }
     unload(app, worker);
     let conversion = model_id == "rvc";
+    let voice_design = model_id == "qwen-voice-design";
     let threads = config.get("params").get("threads").int().to_string();
     let mut command = if conversion {
         let mut command = Command::new(crate::rvc::python());
@@ -124,6 +125,23 @@ fn ready(
             .env("TORCH_FORCE_WEIGHTS_ONLY_LOAD", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env_remove("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD");
+        command
+    } else if voice_design {
+        let model = app
+            .models()?
+            .into_iter()
+            .find(|m| m.str("id") == model_id)
+            .ok_or("Модель отсутствует.")?;
+        if !model.get("available").flag() {
+            return Err("Веса VoiceDesign отсутствуют.".into());
+        }
+        let mut command = Command::new(model.str("python"));
+        command.args([
+            "-m",
+            "studio.voice_design_worker",
+            model.str("weights").as_str(),
+            &threads,
+        ]);
         command
     } else {
         let model = app
@@ -211,6 +229,16 @@ fn generate(
     path: &Path,
 ) -> Result<J, String> {
     ready(app, db, job, worker, config)?;
+    if config.str("model") == "qwen-voice-design" {
+        let mut request = J::parse(config.encoded().as_bytes())?;
+        request.set("output", path.to_string_lossy().as_ref());
+        let mut event = infer(app, db, job, worker.as_mut().unwrap(), &request)?;
+        event.set(
+            "rtf",
+            event.get("elapsed").num() / event.get("duration").num(),
+        );
+        return Ok(event);
+    }
     let key = config.str("audio_key");
     let reference = app.data.join("cache").join(format!("{key}.wav"));
     if !reference.exists() {
@@ -358,11 +386,164 @@ fn save_result(
     Ok(())
 }
 
+pub fn cover_cache(app: &App, source: &str) -> PathBuf {
+    app.data
+        .join("cache")
+        .join(format!("cover-hdemucs-v1-{source}"))
+}
+
+fn run_cover(
+    app: &App,
+    db: &Db,
+    job: &str,
+    worker: &mut Option<Worker>,
+    config: &J,
+    scratch: &Path,
+) -> Result<(), String> {
+    let source = config.get("source");
+    let primary = PathBuf::from(source.str("path"));
+    let song_mode = config.str("mode") == "song";
+    let started = Instant::now();
+    let options = config.get("rvc");
+    let mut separation = J::null();
+    let stems = if song_mode {
+        let cached = cover_cache(app, &source.str("id"));
+        if !cached.is_dir() {
+            unload(app, worker);
+            stage(db, job, "cover_preparing")?;
+            let temp = Scratch::new(&app.data.join("cache"))?;
+            let song = temp.0.join("song.wav");
+            app.audio_job(
+                job,
+                "cover-prepare",
+                &[&primary, &song],
+                &["stereo".into()],
+                None,
+            )?;
+            stage(db, job, "cover_separating")?;
+            separation = app.audio_job(
+                job,
+                "cover-separate",
+                &[
+                    &song,
+                    &temp.0.join("vocals.wav"),
+                    &temp.0.join("instrumental.wav"),
+                    &crate::cover_weights(),
+                ],
+                &[options.get("params").get("threads").int().to_string()],
+                None,
+            )?;
+            fs::rename(&temp.0, &cached).map_err(|error| error.to_string())?;
+        }
+        cached
+    } else {
+        stage(db, job, "cover_preparing")?;
+        let backing = PathBuf::from(config.get("instrumental").str("path"));
+        app.audio_job(
+            job,
+            "cover-prepare",
+            &[&primary, &scratch.join("vocals.wav")],
+            &["mono".into()],
+            None,
+        )?;
+        app.audio_job(
+            job,
+            "cover-prepare",
+            &[&backing, &scratch.join("instrumental.wav")],
+            &["stereo".into()],
+            None,
+        )?;
+        scratch.to_owned()
+    };
+    let vocals = stems.join("vocals.wav");
+    let backing = stems.join("instrumental.wav");
+    let converted = scratch.join("converted.wav");
+    db.execute(
+        "UPDATE jobs SET completed=1 WHERE id=? AND status='running'",
+        &[job.into()],
+    )?;
+    let voice = transform(app, db, job, worker, &options, (&vocals, &converted))?;
+    let mix = config.get("mix");
+    let final_audio = scratch.join("cover.wav");
+    db.execute(
+        "UPDATE jobs SET completed=2 WHERE id=? AND status='running'",
+        &[job.into()],
+    )?;
+    stage(db, job, "cover_mixing")?;
+    let mut info = app.audio_job(
+        job,
+        "cover-mix",
+        &[&converted, &backing, &final_audio],
+        &[
+            mix.get("vocal_db").num().to_string(),
+            mix.get("instrumental_db").num().to_string(),
+            if song_mode { "fixed" } else { "longest" }.into(),
+        ],
+        None,
+    )?;
+    let vocal_info = app.audio_job(job, "inspect", &[&vocals], &[], None)?;
+    let backing_info = app.audio_job(job, "inspect", &[&backing], &[], None)?;
+    let elapsed = started.elapsed().as_secs_f64();
+    info.set("elapsed", elapsed);
+    info.set("rtf", elapsed / info.get("duration").num());
+    let cached = song_mode && separation.is_null();
+    info.set(
+        "cover",
+        obj!("vocals":vocal_info,"instrumental":backing_info,"converted":voice,
+        "separation":separation,"separation_cached":cached),
+    );
+    if song_mode {
+        info.set(
+            "original",
+            app.audio_job(job, "inspect", &[&stems.join("song.wav")], &[], None)?,
+        );
+    }
+    let result = format!("{job}-001");
+    let root = app.data.join("audio");
+    let files = [
+        (final_audio, root.join(format!("{result}.wav"))),
+        (vocals, root.join(format!("{result}-cover-vocals.wav"))),
+        (
+            backing,
+            root.join(format!("{result}-cover-instrumental.wav")),
+        ),
+        (
+            converted,
+            root.join(format!("{result}-cover-converted.wav")),
+        ),
+    ];
+    let source = song_mode.then(|| {
+        (
+            stems.join("song.wav"),
+            root.join(format!("{result}-source.wav")),
+        )
+    });
+    let _guard = app.state.lock().unwrap();
+    running(app, db, job)?;
+    let publish = || {
+        for (from, to) in files.iter().chain(source.iter()) {
+            link_audio(from, to)?;
+        }
+        save_result(db, job, 0, &result, config, &info)
+    };
+    if let Err(error) = publish() {
+        for (_, to) in files.iter().chain(source.iter()) {
+            let _ = fs::remove_file(to);
+        }
+        return Err(error);
+    }
+    db.execute("UPDATE jobs SET status='done',stage=NULL,completed=total,ended=? WHERE id=? AND status='running'", &[now().into(),job.into()])?;
+    Ok(())
+}
+
 fn run(app: &App, db: &Db, row: &J, worker: &mut Option<Worker>) -> Result<(), String> {
     let job = row.str("id");
     let root = app.data.join("audio");
     let payload = J::parse(row.str("request").as_bytes())?;
     let temp = Scratch::new(&root)?;
+    if row.str("kind") == "cover" {
+        return run_cover(app, db, &job, worker, &payload, &temp.0);
+    }
     let mut parts = J::array();
     let mut sources = HashMap::new();
     let mut synthesized = HashMap::new();

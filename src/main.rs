@@ -161,7 +161,12 @@ impl App {
         written.map_err(|e| e.to_string())?;
         let output = output.map_err(|e| e.to_string())?;
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(if detail.trim().is_empty() {
+                format!("Процесс обработки аудио завершился ({}).", output.status)
+            } else {
+                detail.trim().to_owned()
+            });
         }
         J::parse(&output.stdout)
     }
@@ -172,6 +177,10 @@ pub fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64()
+}
+
+fn cover_weights() -> PathBuf {
+    rvc::local().join("cover-models/hdemucs_high_trained.pt")
 }
 
 pub fn random<const N: usize>() -> [u8; N] {

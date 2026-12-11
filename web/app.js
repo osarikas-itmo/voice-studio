@@ -15,12 +15,14 @@ const empty = (glyph, head, sub = '') => `<div class="empty">${icon(glyph,22)}<b
 const input = (label, content, help = '') => `<label class="block"${help ? ` title="${attr(help)}"` : ''}><span class="field-title">${esc(label)}</span>${content}</label>`;
 const Rvc = rvcUi({esc,icon,input,option,button,textButton,empty,mon,disabled});
 const Nav = [
-  ['Работа', [['tts','mic','Озвучка'],['v2v','activity','Преобразование голоса'],['voices','users','Голоса'],['lab','flask','Эксперименты'],['scripts','files','Сценарии']]],
+  ['Работа', [['tts','mic','Озвучка'],['design','mic','Дизайн голоса'],['v2v','activity','Преобразование голоса'],['cover','layers','AI-каверы'],['voices','users','Голоса'],['lab','flask','Эксперименты'],['scripts','files','Сценарии']]],
   ['Студия', [['history','history','История'],['models','cpu','Модели']]],
 ];
 const Pages = Object.fromEntries(Nav.flatMap(([,items]) => items.map(([id,glyph,label]) => [id,{glyph,label}])));
 const Titles = {
   v2v: ['Преобразование голоса','Voice to Voice'],
+  cover: ['AI-каверы','Разделение песни, голос RVC и сведение'],
+  design: ['Дизайн голоса','Создание голоса по текстовому описанию'],
   tts: ['Озвучка текста','Text to Speech'], voices: ['Библиотека голосов','Профили и аудиореференсы'],
   lab: ['Лаборатория экспериментов','Параметры, дубль и сравнение'], scripts: ['Редактор сценариев','Реплики и итоговая дорожка'],
   history: ['История генераций','Дубли всех моделей'], models: ['Менеджер моделей','Локальные адаптеры и дополнительные модели'],
@@ -33,7 +35,8 @@ const labels = {
   length_penalty:'Length penalty', min_p:'Min P', cfg_weight:'CFG weight', exaggeration:'Exaggeration',
 };
 const stages = { loading:'Загрузка модели', converting:'Конвертация референса', conditioning:'Подготовка голоса',
-  generating:'Синтез', scoring:'Оценка сходства', mixing:'Склейка дорожки', rvc_loading:'Загрузка RVC', rvc_converting:'Преобразование RVC' };
+  generating:'Синтез', scoring:'Оценка сходства', mixing:'Склейка дорожки', rvc_loading:'Загрузка RVC', rvc_converting:'Преобразование RVC',
+  cover_preparing:'Подготовка дорожек', cover_separating:'Разделение · Hybrid Demucs', cover_mixing:'Сведение кавера' };
 const statuses = { queued:'В очереди', running:'Выполняется', done:'Готово', failed:'Ошибка', cancelled:'Отменено' };
 const languages = {ru:'Русский',Russian:'Русский',Auto:'Авто',en:'Английский',English:'Английский',Chinese:'Китайский',zh:'Китайский',
   Japanese:'Японский',ja:'Японский',Korean:'Корейский',ko:'Корейский',German:'Немецкий',de:'Немецкий',
@@ -42,7 +45,6 @@ const candidate = [
   ['GPT-SoVITS','TTS / обучение','MIT · русский вне официального списка','https://github.com/RVC-Boss/GPT-SoVITS'],
   ['CosyVoice','TTS / обучение','Apache-2.0 · CosyVoice 3 поддерживает русский','https://github.com/FunAudioLLM/CosyVoice'],
   ['F5-TTS Russian','TTS','CC BY-NC 4.0 · русские веса сообщества','https://huggingface.co/Misha24-10/F5-TTS_RUSSIAN'],
-  ['Demucs','Разделение дорожек','MIT · CPU, исходный репозиторий архивирован','https://github.com/facebookresearch/demucs'],
   ['Ultimate Vocal Remover','Разделение дорожек','MIT для приложения · условия весов зависят от модели','https://github.com/Anjok07/ultimatevocalremovergui'],
 ];
 const defaultsRange = () => ({parameter:'temperature',start:0.2,end:0.8,step:0.1});
@@ -54,7 +56,10 @@ const S = {
   labRvc:false, lastTtsLab:'', lastRvcLab:'',
   rvc:{ registry:{models:[], methods:[],available:false},inputs:[],folded:{tts:false,script:false},
     v2v:{tab:'upload',source:null,config:null},lab:{tab:'result',source:null,config:null,model_ids:[],f0_methods:[],ranges:[{parameter:'f0up_key',start:0,end:4,step:2}]},
-    modal:{config:null} },
+    modal:{config:null},cover:{config:null} },
+  cover:{mode:'song',song:'',vocals:'',instrumental:'',model:{available:false},result:'',job:'',busy:false,
+    mix:{vocal_db:0,instrumental_db:0}},
+  design:{description:'',text:'',language:'Russian',takes:1,params:{temperature:.5,top_p:.9,top_k:50,repetition_penalty:1.05,threads:4,seed:null},job:''},
   voice:'', script:blankProject(), dock:'player', etat:null, worker:'', online:false, advanced:false,
 };
 if (!Pages[S.page]) S.page = 'tts';
@@ -92,7 +97,7 @@ function firstRvc() {
 }
 function rvcConfig(scope) {
   const fallback=firstRvc();
-  if (scope==='v2v' || scope==='lab' || scope==='modal') {
+  if (scope==='v2v' || scope==='lab' || scope==='modal' || scope==='cover') {
     const target=S.rvc[scope];
     if (!target.config) target.config=asRvcConfig(null,fallback);
     if (!target.config.model_id) target.config.model_id=fallback;
@@ -181,6 +186,137 @@ function v2vPage() {
         <select id="rvc-preset" aria-label="Пресет RVC" style="flex:1">${option('','Выберите пресет','')}${S.presets.filter((p)=>p.config.model==='rvc').map((p)=>option(p.id,p.name,'')).join('')}</select>
         ${button('bookmark','Сохранить настройки RVC','rvc-preset')}${button('trash','Удалить пресет RVC','rvc-delete-preset')}</div></div>
     </aside></div>`;
+}
+
+function voiceDesignPage() {
+  const d=S.design, model=M('qwen-voice-design');
+  const examples=[['Уставший мужчина','Мужчина около 45 лет, низкий баритон, спокойная сухая речь, слегка хриплый тембр, усталый ироничный характер, медленный темп.'],['Энергичная женщина','Молодая энергичная женщина, звонкий тёплый тембр, выразительная интонация, любопытство и искренняя радость, быстрый темп.'],['Холодный ИИ','Невозмутимый искусственный интеллект, чистый нейтральный голос без дыхания, ровная интонация, точная дикция, умеренный темп.'],['Тревожный мужчина','Загадочный мужчина, тихий низкий голос, близкая запись, тревожные паузы, осторожная интонация, медленный темп.']];
+  return `<div class="workgrid"><div class="left-pane">${head('design')}
+    <div class="workspace-inner"><div class="ins-section"><div class="section-label">Описание голоса</div>
+      <textarea rows="5" data-vd="description" placeholder="Опишите возраст, тембр, эмоцию, темп и манеру речи…">${esc(d.description)}</textarea>
+      <div class="actions vd-examples">${examples.map(([name,value])=>`<button type="button" class="ghost" data-action="vd-example" data-id="${attr(value)}">${esc(name)}</button>`).join('')}</div></div>
+    <div class="ins-section"><div class="section-label">Тестовая реплика</div><textarea rows="3" data-vd="text" placeholder="Введите реплику персонажа…">${esc(d.text)}</textarea></div>
+    <div class="toolbar run-actions"><span class="spacer"></span>${textButton('mic','Создать варианты','voice-design-run','','primary',!d.description.trim()||!d.text.trim())}</div>
+    <div id="design-progress">${voiceDesignProgress()}</div>
+    <div class="row"><h2 class="section-title">${icon('audio')} Результаты</h2><span class="spacer"></span><small class="mono">VoiceDesign → профиль Base</small></div>
+    <div id="result-area">${voiceDesignResults()}</div></div></div>
+    <aside class="inspector"><div class="inspector-head"><h2>${icon('sliders')} Параметры VoiceDesign</h2></div><div class="ins-section">
+      ${input('Модель',`<select disabled>${option('qwen-voice-design',model?.name||'Qwen3-TTS VoiceDesign','qwen-voice-design')}</select>`)}
+      ${input('Язык',`<select data-vd="language">${(model?.languages||['Russian','English']).map((x)=>option(x,languages[x]||x,d.language)).join('')}</select>`)}
+      ${input('Дубли',`<input type="number" min="1" max="12" data-vd="takes" value="${d.takes}">`)}
+      ${Object.entries(model?.parameters||{}).filter(([k])=>!['threads','seed'].includes(k)).map(([k,s])=>input(labels[k]||k,`<input type="number" min="${s.min}" max="${s.max}" step="${s.step}" data-vd="${k}" value="${d.params[k]??s.default}">`)).join('')}
+      ${input('CPU-потоки',`<input type="number" min="1" max="${model?.parameters?.threads?.max||22}" data-vd="threads" value="${d.params.threads}">`)}
+      ${input('Seed',`<input type="number" min="0" max="4294967295" data-vd="seed" placeholder="авто" value="${d.params.seed??''}">`)}
+      ${model?.available?'':'<p class="note error">Веса VoiceDesign не установлены. Кнопка доступна для проверки, а запуск сообщит точную причину.</p>'}
+      <p class="note">VoiceDesign создаёт тестовый голос. Для постоянного персонажа сохраните удачный вариант как профиль и используйте его через Base TTS.</p></div></aside></div>`;
+}
+function voiceDesignResults() {
+  const rows=S.results.filter((r)=>r.kind==='voice_design').slice(0,12);
+  if(!rows.length)return empty('mic','Вариантов пока нет','Введите описание и тестовую реплику.');
+  return `<div class="table-box"><table><thead><tr><th>Аудио</th><th>Описание</th><th>Время / RTF</th><th>Экспорт</th><th></th></tr></thead><tbody>${rows.map((r)=>`<tr><td>${button('play','Прослушать','play-result',r.id)}</td><td><div class="ellipsis" title="${attr(r.config.description)}">${esc(r.config.description)}</div><small>${esc(r.config.text)}</small></td><td class="mono">${mon(r.info.elapsed,1)} с · ${mon(r.info.rtf)}</td><td><div class="actions"><a class="button" href="/api/results/${r.id}/audio/wav?download=1" download>WAV</a><a class="button" href="/api/results/${r.id}/audio/mp3?download=1" download>MP3</a></div></td><td>${textButton('users','Сохранить голос','vd-save',r.id)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function voiceDesignProgress() {
+  const job=S.jobs.find((item)=>item.id===S.design.job);
+  if(!job || job.status==='done')return '';
+  const status=job.status==='running'?stages[job.stage] || 'Подготовка':statuses[job.status];
+  return `<div class="row cover-progress"><span class="status-${job.status}">${esc(status)}</span><small class="ellipsis" title="${attr(job.error || job.title)}">${esc(job.error || job.title)}</small><span class="spacer"></span><progress value="${job.completed}" max="${job.total}" aria-label="Варианты VoiceDesign"></progress><span class="mono">${job.completed}/${job.total}</span>${['queued','running'].includes(job.status)?button('x','Отменить генерацию','cancel-job',job.id):''}</div>`;
+}
+async function runVoiceDesign(){const d=S.design;if(!M('qwen-voice-design')?.available)throw new Error('Веса VoiceDesign не установлены. Установите Qwen3-TTS-12Hz-1.7B-VoiceDesign в локальный HF-кэш.'); const params={...d.params}; params.seed=params.seed===''?null:params.seed; const response=await api('/voice-design','POST',{description:d.description,text:d.text,language:d.language,takes:d.takes,params});d.job=response.id;render();toast('Варианты голоса добавлены в очередь');}
+function saveVoiceDesign(id){const result=resultsById.get(id);if(!result)return; modal('Сохранить голосовой профиль',`${input('Название','<input required name="name" maxlength="100" placeholder="Например, Нора">')}${input('Транскрипция референса',`<textarea required name="transcript" rows="3">${esc(result.config.text)}</textarea>`)}`,async(form)=>{await api('/results/'+id+'/voice-profile','POST',{name:form.get('name'),transcript:form.get('transcript')});await loadLists();toast('Голосовой профиль сохранён');},'Сохранить');}
+
+const coverTracks = {song:'Оригинальная песня',mix:'Готовый кавер',vocals:'Исходный вокал',converted:'Вокал RVC',instrumental:'Инструментал'};
+function coverPicker(track, label) {
+  const picked=S.cover[track];
+  return `<div class="cover-picker">
+    <label class="dropzone rvc-dropzone cover-drop" data-cover-drop="${track}">${icon('upload')}
+      <span><b>${label}</b><small>Перетащите файл или выберите</small></span>
+      <input type="file" aria-label="Загрузить ${label.toLocaleLowerCase('ru')}" data-cover-upload="${track}" accept="audio/*,video/*,.ogg,.opus,.m4a,.flac,.webm,.aac,.aiff"></label>
+    <div class="row rvc-input-row"><select aria-label="${label} из загрузок" data-cover-source="${track}">
+      ${option('','Выберите из загруженных',picked)}${S.rvc.inputs.map((item)=>option(item.id,item.name,picked)).join('')}</select>
+      ${button('play','Прослушать исходник','cover-play-input',track,!picked)}</div>
+  </div>`;
+}
+function coverProgress() {
+  const job=S.jobs.find((item)=>item.id===S.cover.job) || S.jobs.find((item)=>item.kind==='cover');
+  if(!job || job.status==='done')return '';
+  const status=job.status==='running'?stages[job.stage] || 'Подготовка':statuses[job.status];
+  return `<div class="row cover-progress"><span class="status-${job.status}">${esc(status)}</span>
+    <small class="ellipsis" title="${attr(job.error || job.title)}">${esc(job.error || job.title)}</small><span class="spacer"></span>
+    ${['queued','running'].includes(job.status)?`<progress value="${job.completed}" max="${job.total}" aria-label="Этапы кавера"></progress>
+      <span class="mono">${job.completed}/${job.total}</span>${button('x','Отменить кавер','cancel-job',job.id)}`:''}</div>`;
+}
+function coverTrackList(result) {
+  const root=`/api/results/${result.id}/cover/`;
+  const tracks=result.info.original?Object.keys(coverTracks):Object.keys(coverTracks).filter((key)=>key!=='song');
+  return `<div class="table-box"><table class="cover-tracks"><thead><tr><th>Дорожка</th><th>Длина</th><th>Экспорт</th></tr></thead><tbody>
+    ${tracks.map((key)=>{
+      const meta=key==='song'?result.info.original:key==='mix'?result.info:result.info.cover[key];
+      const playing=player?.asset?.id===`${result.id}-cover-${key}` || (key==='mix' && player?.asset?.id===result.id);
+      return `<tr class="${playing?'current':''}"><td><div class="actions">
+      ${button('play',`Прослушать · ${coverTracks[key]}`,'cover-play-track',`${result.id}:${key}`)}
+      <span>${coverTracks[key]}</span></div></td><td class="mono">${clock(meta.duration,true)}</td><td><div class="actions">
+      ${['wav','mp3'].map((format)=>`<a class="button" href="${root}${key}/${format}?download=1" download>${format.toUpperCase()}</a>`).join('')}</div></td></tr>`;
+    }).join('')}</tbody></table></div>`;
+}
+function coverResults() {
+  const rows=S.results.filter((r)=>r.kind==='cover');
+  const selected=resultsById.get(S.cover.result) || rows[0];
+  if(!selected)return `<div class="table-box">${empty('layers','Каверов пока нет')}</div>`;
+  const all=rows.some((item)=>item.id===selected.id)?rows:[selected,...rows];
+  const {config,info}=selected;
+  const pitch=config.rvc.params.f0up_key;
+  return `<div class="row cover-result-row"><select id="cover-result" aria-label="Готовый кавер">
+    ${all.map((r)=>option(r.id,`${time(r.created)} · ${r.config.text}`,selected.id)).join('')}</select>
+    <button type="button" class="icon-button ghost ${selected.favorite?'active':''}" data-action="favorite" data-id="${selected.id}" aria-pressed="${selected.favorite}" aria-label="Избранное" title="Избранное">${icon('star')}</button>
+    ${button('repeat','Использовать настройки кавера','cover-reuse',selected.id)}
+    </div><p class="note cover-result-info"><b>${esc(config.rvc.name)}</b> <span class="mono">${pitch>0?'+':''}${pitch} пт · ${mon(info.elapsed,1)} с · RTF ${mon(info.rtf)}</span>
+    ${info.cover.separation_cached?'<span>Разделение из кэша</span>':''}</p>${coverTrackList(selected)}`;
+}
+function coverPage() {
+  const c=S.cover;
+  const options=rvcConfig('cover');
+  const songMode=c.mode==='song';
+  const cached=S.results.some((item)=>item.kind==='cover'&&item.config.mode==='song'&&item.config.source.id===c.song);
+  const ready=S.rvc.registry.available && S.rvc.registry.models.some((model)=>model.compatible&&model.id===options.model_id)
+    && (songMode?c.song && (c.model.available || cached):c.vocals && c.instrumental && c.vocals!==c.instrumental);
+  const gain=(key,label)=>`<label class="paramrow two"><span class="field-title">${label}</span>
+    <input type="number" min="-30" max="12" step="0.5" aria-label="${label}" data-cover-gain="${key}" value="${c.mix[key]}"></label>`;
+  return `<div class="workgrid"><div class="left-pane">${head('cover')}
+    <div class="workspace-inner"><div class="row"><h2 class="section-title">${icon('audio')} Исходные дорожки</h2><span class="spacer"></span>
+    <div class="segmented">${[['song','Песня'],['stems','Готовые дорожки']].map(([key,title])=>`<button type="button" data-action="cover-mode" data-id="${key}" aria-pressed="${c.mode===key}">${title}</button>`).join('')}</div></div>
+    <div class="cover-sources">${songMode?coverPicker('song','Песня'):coverPicker('vocals','Вокал')+coverPicker('instrumental','Инструментал')}</div>
+    ${songMode&&!c.model.available&&!cached?`<div class="row cover-install"><small>Для разделения установите веса<br><code>./install-cover</code></small><span class="spacer"></span>${textButton('repeat','Проверить','cover-check')}</div>`:''}
+    <div class="toolbar run-actions cover-run-actions"><span class="spacer"></span>${textButton('layers','Создать кавер','cover-run','','primary',!ready || c.busy)}</div>
+    <div id="cover-progress">${coverProgress()}</div>
+    <div class="row"><h2 class="section-title">${icon('layers')} Результат</h2></div>
+    <div id="result-area">${coverResults()}</div></div></div>
+    <aside class="inspector"><div class="inspector-head"><h2>${icon('sliders')} Параметры кавера</h2></div>
+      <div class="ins-section"><div class="section-label">Вокал RVC</div>${Rvc.controls('cover',options,S.rvc.registry,false)}
+      <p class="note">Pitch Shift меняет высоту вокала. При смене тональности учитывайте инструментал.</p></div>
+      <div class="ins-section"><div class="section-label">Сведение</div>${gain('vocal_db','Вокал, дБ')}${gain('instrumental_db','Инструментал, дБ')}</div>
+    </aside></div>`;
+}
+
+async function uploadCover(track,file) {
+  if(!file || S.cover.busy)return;
+  S.cover.busy=true;render();
+  try {
+    const item=await api('/rvc/inputs?name='+encodeURIComponent(file.name),'POST',file);
+    S.rvc.inputs=[item,...S.rvc.inputs];S.cover[track]=item.id;
+  } finally { S.cover.busy=false;render(); }
+}
+
+async function runCover() {
+  if(S.cover.busy || $('[data-action=cover-run]')?.disabled)return;
+  const c=S.cover;
+  const mixer=[...document.querySelectorAll('[data-cover-gain]')];
+  if(mixer.some((node)=>!node.reportValidity()))return;
+  const fileIds=c.mode==='song'?{song_id:c.song}:{vocals_id:c.vocals,instrumental_id:c.instrumental};
+  c.busy=true;render();
+  try {
+    const response=await api('/cover','POST',{mode:c.mode,...fileIds,mix:c.mix,rvc:rvcPayload(rvcConfig('cover'),true)});
+    c.job=response.id;c.result='';toast('Кавер добавлен в очередь');
+  } finally { c.busy=false;render(); }
 }
 function rvcRangeDefault(parameter='f0up_key') {
   if (parameter==='protect') return {parameter,start:.2,end:.5,step:.15};
@@ -335,7 +471,7 @@ function resultTable(rows, type = 'tts') {
   const lab = type==='lab';
   const rvcOnly = type==='rvc' || (lab && S.labRvc);
   const history = type==='history';
-  return `<div class="table-box"><table><thead><tr><th>Аудио</th><th>${lab?'Параметры':history?'Текст / модель':'Дубль / модель'}</th><th>Длина</th><th>${rvcOnly?'RVC':'Синтез / RVC'}</th><th title="Время синтеза / длительность WAV">RTF</th>
+  return `<div class="table-box"><table><thead><tr><th>Аудио</th><th>${lab?'Параметры':history?'Текст / модель':'Дубль / модель'}</th><th>Длина</th><th>${history?'Обработка':rvcOnly?'RVC':'Синтез / RVC'}</th><th title="Время обработки / длительность аудио">RTF</th>
     ${lab?(rvcOnly?'':'<th title="Косинусное сходство эмбеддингов Qwen, от −1 до 1">Cosine</th>')+'<th>Оценка</th><th>A/B</th>':''}<th>${history?'Дата':''}</th><th></th></tr></thead><tbody>
     ${rows.map((r)=> {
       resultsById.set(r.id,r);
@@ -348,9 +484,10 @@ function resultTable(rows, type = 'tts') {
         'Дубль '+(cfg.take || r.idx+1)+' · seed '+(cfg.params?.seed ?? '—')):
         ([M(cfg.model)?.name,cfg.rvc?.name].filter(Boolean).join(' → ') || cfg.model);
       const playing=player.asset?.id;
-      return `<tr class="${playing===r.id || playing===r.id+'-original'?'current':''}"><td><div class="actions">${info.original?`<button class="ghost rvc-ab ${playing===r.id+'-original'?'active':''}" data-action="play-original" data-id="${r.id}" title="Исходная дорожка" aria-label="Прослушать оригинал">A</button><button class="ghost rvc-ab ${playing===r.id?'active':''}" data-action="play-paired" data-id="${r.id}" title="Дорожка RVC" aria-label="Прослушать RVC">B</button>`:button('play','Прослушать','play-result',r.id)}</div></td>
+      const processed=r.kind==='cover'?'Готовый кавер':'Дорожка RVC';
+      return `<tr class="${playing===r.id || playing===r.id+'-original'?'current':''}"><td><div class="actions">${info.original?`<button class="ghost rvc-ab ${playing===r.id+'-original'?'active':''}" data-action="play-original" data-id="${r.id}" title="Исходная дорожка" aria-label="Прослушать оригинал">A</button><button class="ghost rvc-ab ${playing===r.id?'active':''}" data-action="play-paired" data-id="${r.id}" title="${processed}" aria-label="Прослушать · ${processed}">B</button>`:button('play','Прослушать','play-result',r.id)}</div></td>
       <td><div class="${lab?(rvcOnly?'mono rvc-metrics':'mono ellipsis'):'ellipsis'}" title="${attr(title)}">${esc(metrics)}</div><small>${esc(subtitle)}</small></td>
-      <td class="mono">${mon(info.duration,2)} с</td><td class="mono" title="${info.cache_hit?(info.original?'Модель RVC уже в памяти':'Эмбеддинг из кэша'):'Модель или кондиционирование загружались'}">${mon(info.elapsed,1)} с</td>
+      <td class="mono">${mon(info.duration,2)} с</td><td class="mono" title="${r.kind==='cover'?'Подготовка, преобразование и сведение кавера':info.cache_hit?(info.original?'Модель RVC уже в памяти':'Эмбеддинг из кэша'):'Модель или кондиционирование загружались'}">${mon(info.elapsed,1)} с</td>
       <td class="mono">${mon(info.rtf,2)}</td>${lab?`${rvcOnly?'':`<td class="mono">${mon(info.similarity,3)}</td>`}
       <td><select aria-label="Оценка дубля" data-rate="${r.id}">${option('', '—',r.rating ?? '')}${[1,2,3,4,5].map((n)=>option(n,n,r.rating)).join('')}</select></td>
       <td><div class="actions">${['A','B'].map((letter)=>`<button type="button" class="ghost ${S.compare[letter]===r.id?'active':''}" data-action="assign-${letter}" data-id="${r.id}" title="Выбрать для слота ${letter}">${letter}</button>`).join('')}</div></td>`:''}
@@ -483,6 +620,11 @@ function modelsPage() {
     <td class="mono">${m.disk_bytes?mon(m.disk_bytes/(1024**3),2)+' ГиБ':'—'}</td><td>${esc(m.description)}</td>
     <td><a class="link" href="${attr(m.link)}">${esc(m.license)} ${icon('external',12)}</a></td></tr>`).join('')}</tbody></table></div>
     ${Rvc.models(S.rvc.registry)}
+    <div class="row"><h2>Разделение песен</h2><span class="spacer"></span>${textButton('repeat','Проверить','cover-check')}</div>
+    <div class="table-box model-table"><table><thead><tr><th>Модель</th><th>Состояние</th><th>Веса</th><th>Функции</th></tr></thead><tbody>
+    <tr><td><strong>Hybrid Demucs</strong></td><td class="${S.cover.model.available?'status-done':'muted'}">${S.cover.model.available?'Установлена':'Требуется установка'}</td>
+    <td class="mono">${S.cover.model.size_bytes?mon(S.cover.model.size_bytes/1024**2,1)+' МиБ':'—'}</td><td>Вокал и инструментал · CPU</td></tr></tbody></table></div>
+    ${S.cover.model.available?'':'<p class="note">В каталоге Voice Studio запустите <code>./install-cover</code>.</p>'}
     <h2>Кандидаты для расширения</h2><div class="table-box model-table"><table><thead><tr><th>Проект</th><th>Режим</th><th>Совместимость и условия</th></tr></thead>
     <tbody>${candidate.map(([name,mode,note,link])=>`<tr><td><a class="link" href="${link}">${name} ${icon('external',12)}</a></td><td>${mode}</td><td>${note}</td></tr>`).join('')}</tbody></table></div></div>`;
 }
@@ -496,7 +638,7 @@ function queueTable() {
       ${['experiment','benchmark','rvc_experiment'].includes(j.kind)?button('flask','Показать серию','open-experiment',j.id):''}
       ${j.has_mix?button('play','Прослушать дорожку','play-mix',j.id):''}</td></tr>`).join('')}</tbody></table></div>`;
 }
-const renderPage = { tts:ttsPage, v2v:v2vPage, voices:voicesPage, lab:labPage, scripts:scriptsPage, history:historyPage, models:modelsPage };
+const renderPage = { tts:ttsPage, design:voiceDesignPage, v2v:v2vPage, cover:coverPage, voices:voicesPage, lab:labPage, scripts:scriptsPage, history:historyPage, models:modelsPage };
 let player;
 function dock() {
   const node=$('#dock');
@@ -528,9 +670,11 @@ function refreshResults() {
   const area=$('#result-area');
   if (!area) return;
   if (S.page==='tts') area.innerHTML=resultTable(S.results.filter((r)=>r.kind==='tts').slice(0,8));
+  if (S.page==='design') area.innerHTML=voiceDesignResults();
   if (S.page==='lab') area.innerHTML=labResults();
   if (S.page==='history') area.innerHTML=historyResults();
   if (S.page==='v2v') area.innerHTML=rvcRows();
+  if (S.page==='cover') area.innerHTML=coverResults();
 }
 function modal(title,body,commit,submit='Сохранить') {
   const dialog=$('#dialog');
@@ -582,6 +726,11 @@ function resultMenu(id) {
   const result=resultsById.get(id);
   if (!result) return;
   const cfg=result.config;
+  if(result.kind==='cover') {
+    modal('Кавер и экспорт',`<div class="ellipsis" title="${attr(cfg.text)}">${esc(cfg.text)}</div>
+      ${coverTrackList(result)}<div class="toolbar">${textButton('repeat','Использовать настройки','cover-reuse',id)}</div>`);
+    return;
+  }
   const paired=result.info.original;
   const params=Object.entries(cfg.rvc?.params || cfg.params || {}).map(([k,v])=>esc(k)+'='+esc(v)).join(' · ');
   modal('Дубль и экспорт',`<div class="ellipsis" title="${attr(cfg.text)}">${esc(cfg.text)}</div>
@@ -845,7 +994,40 @@ async function favorite(id) {
   refreshResults();
 }
 const actions = {
+  'voice-design-run':runVoiceDesign,
+  'vd-example':(value)=>{S.design.description=value;render();},
+  'vd-save':saveVoiceDesign,
   'go-history':()=>navigate('history'), 'go-models':()=>navigate('models'),
+  'cover-mode':(mode)=>{S.cover.mode=mode;render();},
+  'cover-check':async()=>{S.cover.model=await api('/cover/status');render();
+    toast(S.cover.model.available?'Hybrid Demucs готов':'Веса пока не найдены',!S.cover.model.available);},
+  'cover-run':runCover,
+  'cover-play-input':(track)=>{
+    const item=S.rvc.inputs.find((entry)=>entry.id===S.cover[track]);
+    if(item)play({url:`/api/rvc/inputs/${item.id}/audio`,title:item.name,duration:item.info.duration,id:item.id});
+  },
+  'cover-play-track':(value)=>{
+    const [id,track]=value.split(':');
+    const result=resultsById.get(id);
+    if(!result || !coverTracks[track])return;
+    if($('#dialog').open)$('#dialog').close();
+    const previous=player?.asset?.id;
+    play({url:`/api/results/${id}/cover/${track}/wav`,title:`${coverTracks[track]} · ${result.config.text}`,id:`${id}-cover-${track}`},
+      previous===id || previous===`${id}-original` || previous?.startsWith(`${id}-cover-`));
+  },
+  'cover-reuse':(id)=>{
+    const result=resultsById.get(id);
+    if(!result)return;
+    const {mode,source,instrumental,rvc,mix}=result.config;
+    Object.assign(S.cover,{mode,mix:{...mix},result:id,[mode==='song'?'song':'vocals']:source.id});
+    if(instrumental)S.cover.instrumental=instrumental.id;
+    for(const item of [source,instrumental].filter(Boolean)) {
+      if(!S.rvc.inputs.some((entry)=>entry.id===item.id))S.rvc.inputs.push({id:item.id,name:item.title,info:item.info});
+    }
+    S.rvc.cover.config=asRvcConfig(rvc,firstRvc());
+    if($('#dialog').open)$('#dialog').close();
+    navigate('cover');render();
+  },
   'rvc-import':modelImporter, 'rvc-index':indexImporter, 'rvc-model-info':rvcModelInfo, 'rvc-rerun':rerunRvc,
   'rvc-run':()=>runRvc('v2v'), 'rvc-series':()=>runRvc('lab'),
   'rvc-source-tab':(state)=>{
@@ -875,7 +1057,7 @@ const actions = {
       await api('/presets/'+id,'DELETE');await loadLists();render();
     });
   },
-  'shortcuts':()=>modal('Горячие клавиши',`<div class="row"><kbd>Ctrl</kbd><kbd>Enter</kbd><span>Синтез / серия / сборка сценария</span></div>
+  'shortcuts':()=>modal('Горячие клавиши',`<div class="row"><kbd>Ctrl</kbd><kbd>Enter</kbd><span>Запустить обработку</span></div>
     <div class="row"><kbd>Space</kbd><span>Пуск и пауза в плеере</span></div>
     <div class="row"><kbd>Esc</kbd><span>Закрыть диалог</span></div>
     <div class="row"><kbd>←</kbd><kbd>→</kbd><span>Перемотка, когда выбрана аудиоволна</span></div>`),
@@ -957,6 +1139,17 @@ document.addEventListener('contextmenu',(event)=>{
 });
 document.addEventListener('input',(event)=>{
   const e=event.target;
+  if(e.dataset.vd){
+    const key=e.dataset.vd;
+    if(key==='language'||key==='description'||key==='text')S.design[key]=e.value;
+    else if(key==='takes')S.design.takes=Number(e.value);
+    else S.design.params[key]=e.value===''?null:Number(e.value);
+    if(S.page==='design'){
+      const run=$('[data-action=voice-design-run]');
+      if(run)run.disabled=!S.design.description.trim()||!S.design.text.trim();
+    }
+    return;
+  }
   changeRvcValue(event);
   if(e.dataset.rvcRange!=null && e.dataset.field!=='parameter' && e.value!=='') S.rvc.lab.ranges[Number(e.dataset.rvcRange)][e.dataset.field]=Number(e.value);
   const cfg=current();
@@ -998,6 +1191,15 @@ document.addEventListener('change',async(event)=>{
   const cfg=current();
   try{
     if(e.dataset.rvcScope){changeRvcValue(event,true);return;}
+    if(e.dataset.coverUpload){await uploadCover(e.dataset.coverUpload,e.files[0]);return;}
+    if(e.dataset.coverSource){S.cover[e.dataset.coverSource]=e.value;render();return;}
+    if(e.dataset.coverGain){
+      const key=e.dataset.coverGain;
+      if(e.value!=='' && e.validity.valid)S.cover.mix[key]=Number(e.value);
+      else e.value=S.cover.mix[key];
+      return;
+    }
+    if(e.id==='cover-result'){S.cover.result=e.value;refreshResults();return;}
     if(e.dataset.rvcUpload){await uploadRvcAudio(e.dataset.rvcUpload,e.files[0]);return;}
     if(e.dataset.rvcSource){
       const scope=S.rvc[e.dataset.rvcSource];
@@ -1073,7 +1275,8 @@ document.addEventListener('drop',(event)=>{
   if(zone){
     event.preventDefault();zone.classList.remove('dragover');
     const files=[...event.dataTransfer.files];
-    const request=zone.dataset.rvcDrop?uploadRvcAudio(zone.dataset.rvcDrop,files[0]):upload(files);
+    const request=zone.dataset.coverDrop?uploadCover(zone.dataset.coverDrop,files[0]):
+      zone.dataset.rvcDrop?uploadRvcAudio(zone.dataset.rvcDrop,files[0]):upload(files);
     request.catch((e)=>toast(e.message,true));
   }
 });
@@ -1090,6 +1293,7 @@ document.addEventListener('keydown',async(event)=>{
       if(S.page==='tts')await generate('tts');
       if(S.page==='lab')await (S.labRvc?runRvc('lab'):generate('lab'));
       if(S.page==='v2v')await runRvc('v2v');
+      if(S.page==='cover')await runCover();
       if(S.page==='scripts'&&S.script.lines.length)await submitScript();
     }catch(error){toast(error.message,true);}
   }else if(event.code==='Space'&&!event.target.closest('input,textarea,select,button,a,[contenteditable]')){
@@ -1105,6 +1309,8 @@ async function snapshot(value) {
   S.rvc.registry.loaded=value.worker.rvc_model;
   S.jobs=value.jobs; S.worker=value.worker.model; S.online=true;
   status();
+  if($('#cover-progress'))$('#cover-progress').innerHTML=coverProgress();
+  if($('#design-progress'))$('#design-progress').innerHTML=voiceDesignProgress();
   if(S.dock==='queue'&&player)player.node.innerHTML=queueTable();
   if(S.page==='models'&&modelChanged&&!$('#dialog').open)render();
   if(progressed){
@@ -1143,7 +1349,7 @@ async function boot() {
   dock();chrome();
   try{
     S.models=await api('/models');
-    await Promise.all([loadLists(),loadResults(),loadRvc()]);
+    await Promise.all([loadLists(),loadResults(),loadRvc(),api('/cover/status').then((status)=>{S.cover.model=status;}).catch(()=>{})]);
     S.jobs=await api('/jobs');S.online=true;
     S.lastTtsLab=S.jobs.find((j)=>['experiment','benchmark'].includes(j.kind))?.id || '';
     S.lastRvcLab=S.jobs.find((j)=>j.kind==='rvc_experiment')?.id || '';

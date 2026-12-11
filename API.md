@@ -119,3 +119,24 @@ curl -sS -N http://127.0.0.1:8765/api/events
 В `POST /scripts` верхнеуровневый объект `rvc` задаёт настройки сценария. Реплика наследует их, может переопределить объект или передать `"rvc":null` для отключения. `reconvert:true` с `result_id` требует совместимый готовый дубль и включённый RVC. В `POST /projects` общая настройка хранится в `settings.rvc`.
 
 Для результата RVC объект `info.original` содержит характеристики источника. `info.elapsed`, `info.rtf` и `info.peak_rss_mib` измеряются в рабочем процессе RVC. Детали настроек хранятся в `config.rvc`. Очередь и SSE показывают `rvc_loading` и `rvc_converting`.
+
+## AI-каверы
+
+`GET /api/cover/status` сообщает, найдены ли локальные веса Hybrid Demucs. Сначала загрузите песню или готовые дорожки через `POST /api/rvc/inputs?name=...` с `Content-Type: application/octet-stream`. Затем вызовите `POST /api/cover`:
+
+```json
+{
+  "mode": "song",
+  "song_id": "<id загруженной песни>",
+  "rvc": {"model_id": "mita", "params": {"f0method": "rmvpe", "f0up_key": 0, "threads": 4}},
+  "mix": {"vocal_db": 0, "instrumental_db": -3}
+}
+```
+
+Для `mode: "stems"` передайте `vocals_id` и `instrumental_id` вместо `song_id`. Их аудио должно начинаться с одной точки на таймлайне. Оба регулятора принимают значения от −30 до +12 дБ, по умолчанию 0. Повторный запуск с тем же `song_id` переиспользует сохранённое разделение и заново выполняет RVC и сведение.
+
+Отслеживайте ID задания через `/api/jobs/{id}` и `/api/events`. Отмена доступна через `POST /api/jobs/{id}/cancel`. Завершённый результат находится в `/api/results?job={id}`. `GET /api/results/{result}/cover/{track}/{format}` отдаёт `song` (только для режима `song`), `vocals`, `converted`, `instrumental` или `mix` в формате `wav` или `mp3`. `?download=1` включает выдачу как вложение. В `info.cover` сохранены характеристики отдельных дорожек, время и RSS RVC и Hybrid Demucs либо признак повторного использования стемов. `info.rtf` для кавера учитывает весь конвейер.
+
+## VoiceDesign
+
+`POST /api/voice-design` принимает `description`, `text`, `language`, `takes` и параметры сэмплирования. Результаты доступны через `GET /api/results?job={id}` и обычные маршруты аудио. Для сохранения выбранного результата вызовите `POST /api/results/{result}/voice-profile` с JSON `{"name":"Нора","transcript":"Точная транскрипция референса"}`. Новый профиль появится в `GET /api/voices`.

@@ -77,9 +77,19 @@ def qwen(size):
                  QWEN_LANG, QWEN_PARAMS, "CPU · float32 · x-vector / ICL", True)
 
 
+def qwen_voice_design():
+    repo = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign"
+    files = ("model.safetensors", "speech_tokenizer/model.safetensors", "config.json", "generation_config.json")
+    params = {**SAMPLING, **COMMON, "max_new_tokens": number(2048, 32, 8192), "do_sample": {"default": True}}
+    return Model("qwen-voice-design", "Qwen3-TTS 1.7B VoiceDesign", "voice_design", LOCAL / ".qwen/bin/python",
+                 snapshot(repo, files), files, "Apache-2.0", f"https://huggingface.co/{repo}",
+                 QWEN_LANG, params, "CPU · создание голоса по текстовому описанию", False)
+
+
 CHAT_FILES = ("ve.pt", "s3gen.pt", "t3_mtl23ls_v2.safetensors", "grapheme_mtl_merged_expanded_v1.json")
 MODELS = {model.id: model for model in (
     qwen("1.7B"), qwen("0.6B"),
+    qwen_voice_design(),
     Model("chatterbox", "Chatterbox Multilingual", "chatterbox", LOCAL / ".venv/bin/python",
           snapshot("ResembleAI/chatterbox", CHAT_FILES), CHAT_FILES, "MIT", "https://github.com/resemble-ai/chatterbox",
           CHAT_LANG, {**COMMON, "temperature": number(.8, .05, 2, .01), "top_p": number(1., .01, 1, .01),
